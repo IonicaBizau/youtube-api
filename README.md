@@ -22,16 +22,25 @@ yarn add youtube-api
 
 ```js
 /**
- * This script uploads a video (specifically `video.mp4` from the current
- * directory) to YouTube,
+ * This script uploads a video (by default `video.mp4` from the current
+ * directory, or the path passed as the first argument) to YouTube.
  *
- * To run this script you have to create OAuth2 credentials and download them
- * as JSON and replace the `credentials.json` file. Then install the
- * dependencies:
+ * Setup:
  *
- * npm i r-json lien opn bug-killer
+ *  1. In the Google Cloud Console, enable the "YouTube Data API v3" and
+ *     create OAuth client credentials (type "Web application").
+ *  2. Add `http://localhost:5000/oauth2callback` to the "Authorized redirect
+ *     URIs" of the credentials.
+ *  3. Download the credentials as JSON and save them as `credentials.json`
+ *     next to this script.
+ *  4. Install the dependencies:
  *
- * Don't forget to run an `npm i` to install the `youtube-api` dependencies.
+ *     npm i youtube-api r-json lien opn bug-killer pretty-bytes
+ *
+ *  5. Run `node index.js path/to/video.mp4`. A browser window will open where
+ *     you sign in and allow access. Google then redirects you to
+ *     `http://localhost:5000/oauth2callback`, where this script gets the tokens
+ *     and starts the upload. Don't open the callback url manually.
  * */
 
 const Youtube = require("youtube-api")
@@ -44,7 +53,11 @@ const Youtube = require("youtube-api")
     ;
 
 // I downloaded the file from OAuth2 -> Download JSON
-const CREDENTIALS = readJson(`${__dirname}/credentials.json`);
+const CREDENTIALS = readJson(`${__dirname}/credentials.json`)
+    , { client_id, client_secret } = CREDENTIALS.web || CREDENTIALS.installed
+    , REDIRECT_URL = "http://localhost:5000/oauth2callback"
+    , VIDEO_PATH = process.argv[2] || "video.mp4"
+    ;
 
 // Init lien server
 let server = new Lien({
@@ -57,34 +70,41 @@ let server = new Lien({
 // https://developers.google.com/youtube/v3/guides/moving_to_oauth#service_accounts
 let oauth = Youtube.authenticate({
     type: "oauth"
-  , client_id: CREDENTIALS.web.client_id
-  , client_secret: CREDENTIALS.web.client_secret
-  , redirect_url: CREDENTIALS.web.redirect_uris[0]
+  , client_id
+  , client_secret
+  , redirect_url: REDIRECT_URL
 });
 
-opn(oauth.generateAuthUrl({
+// Open the consent screen. You can open this url anywhere you want
+// (e.g. in an Electron BrowserWindow).
+const authUrl = oauth.generateAuthUrl({
     access_type: "offline"
   , scope: ["https://www.googleapis.com/auth/youtube.upload"]
-}));
+});
+Logger.log(`Open the following url in your browser if it doesn't open automatically: ${authUrl}`);
+opn(authUrl);
 
 // Handle oauth2 callback
-server.addPage("/oauth2callback", lien => {
+server.addPage("/oauth2callback", async lien => {
+    if (!lien.query.code) {
+        return lien.end("Missing the code parameter. Open the authorization url printed in the terminal first.", 400);
+    }
+
     Logger.log("Trying to get the token using the following code: " + lien.query.code);
-    oauth.getToken(lien.query.code, (err, tokens) => {
 
-        if (err) {
-            lien.lien(err, 400);
-            return Logger.log(err);
-        }
-
+    try {
+        const { tokens } = await oauth.getToken(lien.query.code);
         Logger.log("Got the tokens.");
 
+        // Save the tokens (e.g. in a database) and reuse them later by
+        // passing them to `Youtube.authenticate`.
         oauth.setCredentials(tokens);
 
         lien.end("The video is being uploaded. Check out the logs in the terminal.");
 
-        var req = Youtube.videos.insert({
-            resource: {
+        const fileSize = fs.statSync(VIDEO_PATH).size;
+        const res = await Youtube.videos.insert({
+            requestBody: {
                 // Video title and description
                 snippet: {
                     title: "Testing YoutTube API NodeJS module"
@@ -100,17 +120,22 @@ server.addPage("/oauth2callback", lien => {
 
             // Create the readable stream to upload the video
           , media: {
-                body: fs.createReadStream("video.mp4")
+                body: fs.createReadStream(VIDEO_PATH)
             }
-        }, (err, data) => {
-            console.log("Done.");
-            process.exit();
+        }, {
+            // Show the upload progress
+            onUploadProgress: evt => {
+                const progress = (evt.bytesRead / fileSize) * 100;
+                Logger.log(`${prettyBytes(evt.bytesRead)} uploaded (${Math.round(progress)}%).`);
+            }
         });
 
-        setInterval(function () {
-            Logger.log(`${prettyBytes(req.req.connection._bytesDispatched)} bytes uploaded.`);
-        }, 250);
-    });
+        Logger.log(`Done. The video id is ${res.data.id}.`);
+    } catch (err) {
+        Logger.log(err, "error");
+    }
+
+    process.exit();
 });
 ```
 
@@ -132,37 +157,138 @@ The [official Youtube documentation](https://developers.google.com/youtube/v3/do
 
 If you have any questions, please [ask them on **Stack Overflow**](https://stackoverflow.com/questions/ask) and eventually [open an issue](https://github.com/IonicaBizau/youtube-api/issues/new) and link your question there.
 
+### Setup
+
+1. Create a project in the [Google Cloud Console](https://console.cloud.google.com/) and enable the **YouTube Data API v3** for it (*APIs & Services* → *Library*).
+
+2. If you only need public data (e.g. searching videos), create an **API key** (*APIs & Services* → *Credentials* → *Create credentials* → *API key*) and use the [API key authentication](#api-key).
+
+3. If you need to access user data (e.g. uploading videos, managing playlists), configure the *OAuth consent screen*, then create an **OAuth client ID** of type *Web application* and add your callback url (e.g. `http://localhost:5000/oauth2callback`) to the *Authorized redirect URIs*. Download the credentials as JSON.
+
+4. Use the OAuth2 flow to get the tokens:
+
+```js
+const Youtube = require("youtube-api");
+
+const oauth = Youtube.authenticate({
+    type: "oauth"
+  , client_id: "your client id"
+  , client_secret: "your client secret"
+  , redirect_url: "http://localhost:5000/oauth2callback"
+});
+
+// 1. Open this url in the browser. The user signs in and allows access.
+const url = oauth.generateAuthUrl({
+    access_type: "offline" // to get a refresh token
+  , scope: ["https://www.googleapis.com/auth/youtube.upload"]
+});
+
+// 2. Google redirects the user to your redirect url, adding the `code` query
+//    parameter. Handle that request in your server and exchange the code for
+//    tokens:
+const { tokens } = await oauth.getToken(code);
+oauth.setCredentials(tokens);
+
+// 3. Save the tokens (especially the `refresh_token`) to use them later
+//    without showing the consent screen again.
+```
+
+Note: the redirect url is opened by Google, after the user allows access. Opening it manually will fail because the `code` parameter is missing. The `refresh_token` is sent only the first time the user allows access; pass `prompt: "consent"` to `generateAuthUrl` to get a new one.
+
+See the [example](#clipboard-example) above for a complete script which uploads a video.
+
 ### Authentication
 
+#### API key
+
+Only for requests that don't require [user authorization](https://developers.google.com/youtube/v3/guides/authentication) (certain list operations).
+
+```js
+Youtube.authenticate({
+    type: "key"
+  , key: "your server key"
+});
+```
 
 #### OAuth (Access Token)
 
 ```js
 Youtube.authenticate({
     type: "oauth"
-  , token: "your access token"
+  , token: "your access token" // or access_token
 });
 ```
+
+Note: access tokens expire after one hour. Use a refresh token to keep the access.
 
 #### OAuth (Refresh Token)
 
+Using the saved tokens, you can authenticate without showing the consent screen again. The access token is refreshed automatically when needed.
+
 ```js
-Youtube.authenticate({
+const oauth = Youtube.authenticate({
     type: "oauth"
-  , refresh_token: "your refresh token"
   , client_id: "your client id"
   , client_secret: "your client secret"
-  , redirect_url: "your refresh url"
+  , redirect_url: "your redirect url"
+  , refresh_token: "your refresh token"
+
+    // Optional, if you saved them
+  , access_token: "your access token"
+  , expiry_date: 1600000000000 // when the access token expires (in milliseconds)
+});
+
+// Save the new tokens when the access token is refreshed
+oauth.on("tokens", tokens => {
+    // tokens.access_token, tokens.expiry_date
 });
 ```
 
-#### Server Key
+When passing an `access_token`, pass its `expiry_date` too. Otherwise the client cannot know when the access token expires, so it won't refresh it before the requests (and uploads will fail once the access token expires).
 
-Only for requests that don't require [user authorization](https://developers.google.com/youtube/v3/guides/authentication) (certain list operations)
+#### Opening the consent screen in your app (e.g. Electron)
+
+`generateAuthUrl` only returns the url, so you can open it however you want (e.g. using `shell.openExternal(url)` in Electron). Then listen for the redirect url in your app (e.g. using a local HTTP server, like in the example) to get the code. Note that Google may block the sign in inside embedded browser windows, so opening the url in the user's browser is recommended.
+
+### Making requests
+
+All the [YouTube API resources](https://developers.google.com/youtube/v3/docs/) are available (`Youtube.videos`, `Youtube.search`, `Youtube.playlists` etc). The methods return promises when no callback is passed. The response body is in the `data` field.
+
 ```js
-Youtube.authenticate({
-    type: "key"
-  , key: "your server key"
+// Using promises (async/await)
+const res = await Youtube.videos.list({
+    part: "snippet,contentDetails"
+  , id: "dQw4w9WgXcQ"
+});
+console.log(res.data.items);
+
+// Using callbacks
+Youtube.videos.list({
+    part: "snippet,contentDetails"
+  , id: "dQw4w9WgXcQ"
+}, (err, res) => {
+    console.log(err || res.data.items);
+});
+```
+
+#### Upload progress
+
+Pass the `onUploadProgress` function in the second argument:
+
+```js
+const res = await Youtube.videos.insert({
+    part: "snippet,status"
+  , requestBody: {
+        snippet: { title: "My video" }
+      , status: { privacyStatus: "private" }
+    }
+  , media: {
+        body: fs.createReadStream("video.mp4")
+    }
+}, {
+    onUploadProgress: evt => {
+        console.log(`${evt.bytesRead} bytes uploaded.`);
+    }
 });
 ```
 

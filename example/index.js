@@ -1,16 +1,25 @@
 "use strict";
 
 /**
- * This script uploads a video (specifically `video.mp4` from the current
- * directory) to YouTube,
+ * This script uploads a video (by default `video.mp4` from the current
+ * directory, or the path passed as the first argument) to YouTube.
  *
- * To run this script you have to create OAuth2 credentials and download them
- * as JSON and replace the `credentials.json` file. Then install the
- * dependencies:
+ * Setup:
  *
- * npm i r-json lien opn bug-killer
+ *  1. In the Google Cloud Console, enable the "YouTube Data API v3" and
+ *     create OAuth client credentials (type "Web application").
+ *  2. Add `http://localhost:5000/oauth2callback` to the "Authorized redirect
+ *     URIs" of the credentials.
+ *  3. Download the credentials as JSON and save them as `credentials.json`
+ *     next to this script.
+ *  4. Install the dependencies:
  *
- * Don't forget to run an `npm i` to install the `youtube-api` dependencies.
+ *     npm i youtube-api r-json lien opn bug-killer pretty-bytes
+ *
+ *  5. Run `node index.js path/to/video.mp4`. A browser window will open where
+ *     you sign in and allow access. Google then redirects you to
+ *     `http://localhost:5000/oauth2callback`, where this script gets the tokens
+ *     and starts the upload. Don't open the callback url manually.
  * */
 
 const Youtube = require("../lib")
@@ -23,7 +32,11 @@ const Youtube = require("../lib")
     ;
 
 // I downloaded the file from OAuth2 -> Download JSON
-const CREDENTIALS = readJson(`${__dirname}/credentials.json`);
+const CREDENTIALS = readJson(`${__dirname}/credentials.json`)
+    , { client_id, client_secret } = CREDENTIALS.web || CREDENTIALS.installed
+    , REDIRECT_URL = "http://localhost:5000/oauth2callback"
+    , VIDEO_PATH = process.argv[2] || "video.mp4"
+    ;
 
 // Init lien server
 let server = new Lien({
@@ -36,34 +49,41 @@ let server = new Lien({
 // https://developers.google.com/youtube/v3/guides/moving_to_oauth#service_accounts
 let oauth = Youtube.authenticate({
     type: "oauth"
-  , client_id: CREDENTIALS.web.client_id
-  , client_secret: CREDENTIALS.web.client_secret
-  , redirect_url: CREDENTIALS.web.redirect_uris[0]
+  , client_id
+  , client_secret
+  , redirect_url: REDIRECT_URL
 });
 
-opn(oauth.generateAuthUrl({
+// Open the consent screen. You can open this url anywhere you want
+// (e.g. in an Electron BrowserWindow).
+const authUrl = oauth.generateAuthUrl({
     access_type: "offline"
   , scope: ["https://www.googleapis.com/auth/youtube.upload"]
-}));
+});
+Logger.log(`Open the following url in your browser if it doesn't open automatically: ${authUrl}`);
+opn(authUrl);
 
 // Handle oauth2 callback
-server.addPage("/oauth2callback", lien => {
+server.addPage("/oauth2callback", async lien => {
+    if (!lien.query.code) {
+        return lien.end("Missing the code parameter. Open the authorization url printed in the terminal first.", 400);
+    }
+
     Logger.log("Trying to get the token using the following code: " + lien.query.code);
-    oauth.getToken(lien.query.code, (err, tokens) => {
 
-        if (err) {
-            lien.lien(err, 400);
-            return Logger.log(err);
-        }
-
+    try {
+        const { tokens } = await oauth.getToken(lien.query.code);
         Logger.log("Got the tokens.");
 
+        // Save the tokens (e.g. in a database) and reuse them later by
+        // passing them to `Youtube.authenticate`.
         oauth.setCredentials(tokens);
 
         lien.end("The video is being uploaded. Check out the logs in the terminal.");
 
-        var req = Youtube.videos.insert({
-            resource: {
+        const fileSize = fs.statSync(VIDEO_PATH).size;
+        const res = await Youtube.videos.insert({
+            requestBody: {
                 // Video title and description
                 snippet: {
                     title: "Testing YoutTube API NodeJS module"
@@ -79,15 +99,20 @@ server.addPage("/oauth2callback", lien => {
 
             // Create the readable stream to upload the video
           , media: {
-                body: fs.createReadStream("video.mp4")
+                body: fs.createReadStream(VIDEO_PATH)
             }
-        }, (err, data) => {
-            console.log("Done.");
-            process.exit();
+        }, {
+            // Show the upload progress
+            onUploadProgress: evt => {
+                const progress = (evt.bytesRead / fileSize) * 100;
+                Logger.log(`${prettyBytes(evt.bytesRead)} uploaded (${Math.round(progress)}%).`);
+            }
         });
 
-        setInterval(function () {
-            Logger.log(`${prettyBytes(req.req.connection._bytesDispatched)} bytes uploaded.`);
-        }, 250);
-    });
+        Logger.log(`Done. The video id is ${res.data.id}.`);
+    } catch (err) {
+        Logger.log(err, "error");
+    }
+
+    process.exit();
 });
