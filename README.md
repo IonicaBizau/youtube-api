@@ -156,17 +156,12 @@ The [official Youtube documentation](https://developers.google.com/youtube/v3/do
  - [Videos](https://developers.google.com/youtube/v3/docs/videos)
 
 If you have any questions, please [ask them on **Stack Overflow**](https://stackoverflow.com/questions/ask) and eventually [open an issue](https://github.com/IonicaBizau/youtube-api/issues/new) and link your question there.
-
 ### Setup
 
 1. Create a project in the [Google Cloud Console](https://console.cloud.google.com/) and enable the **YouTube Data API v3** for it (*APIs & Services* → *Library*).
-
 2. If you only need public data (e.g. searching videos), create an **API key** (*APIs & Services* → *Credentials* → *Create credentials* → *API key*) and use the [API key authentication](#api-key).
-
 3. If you need to access user data (e.g. uploading videos, managing playlists), configure the *OAuth consent screen*, then create an **OAuth client ID** of type *Web application* and add your callback url (e.g. `http://localhost:5000/oauth2callback`) to the *Authorized redirect URIs*. Download the credentials as JSON.
-
 4. Use the OAuth2 flow to get the tokens:
-
 ```js
 const Youtube = require("youtube-api");
 
@@ -194,15 +189,12 @@ oauth.setCredentials(tokens);
 ```
 
 Note: the redirect url is opened by Google, after the user allows access. Opening it manually will fail because the `code` parameter is missing. The `refresh_token` is sent only the first time the user allows access; pass `prompt: "consent"` to `generateAuthUrl` to get a new one.
-
 See the [example](#clipboard-example) above for a complete script which uploads a video.
-
 ### Authentication
 
 #### API key
 
 Only for requests that don't require [user authorization](https://developers.google.com/youtube/v3/guides/authentication) (certain list operations).
-
 ```js
 Youtube.authenticate({
     type: "key"
@@ -220,11 +212,9 @@ Youtube.authenticate({
 ```
 
 Note: access tokens expire after one hour. Use a refresh token to keep the access.
-
 #### OAuth (Refresh Token)
 
 Using the saved tokens, you can authenticate without showing the consent screen again. The access token is refreshed automatically when needed.
-
 ```js
 const oauth = Youtube.authenticate({
     type: "oauth"
@@ -245,15 +235,12 @@ oauth.on("tokens", tokens => {
 ```
 
 When passing an `access_token`, pass its `expiry_date` too. Otherwise the client cannot know when the access token expires, so it won't refresh it before the requests (and uploads will fail once the access token expires).
-
 #### Opening the consent screen in your app (e.g. Electron)
 
 `generateAuthUrl` only returns the url, so you can open it however you want (e.g. using `shell.openExternal(url)` in Electron). Then listen for the redirect url in your app (e.g. using a local HTTP server, like in the example) to get the code. Note that Google may block the sign in inside embedded browser windows, so opening the url in the user's browser is recommended.
-
 ### Making requests
 
 All the [YouTube API resources](https://developers.google.com/youtube/v3/docs/) are available (`Youtube.videos`, `Youtube.search`, `Youtube.playlists` etc). The methods return promises when no callback is passed. The response body is in the `data` field.
-
 ```js
 // Using promises (async/await)
 const res = await Youtube.videos.list({
@@ -274,7 +261,6 @@ Youtube.videos.list({
 #### Upload progress
 
 Pass the `onUploadProgress` function in the second argument:
-
 ```js
 const res = await Youtube.videos.insert({
     part: "snippet,status"
